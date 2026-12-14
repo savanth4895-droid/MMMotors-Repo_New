@@ -6,6 +6,28 @@ import database as _db
 from database import verify_token, require_admin, oid, oids, obj_id, paginate_params, utcnow, ist_now, calc_gst_line, calc_bill_totals, amount_in_words
 from models import ServiceBillCreate
 from routers import api_router
+from routes import loyalty
+
+
+def _points_value(points: int, payable: float) -> float:
+    """Rupee value of points on a bill; can't exceed what is left after the discount."""
+    value = points * loyalty.POINT_VALUE
+    if value > payable + 0.005:
+        raise HTTPException(status_code=400, detail=f"{points} points (₹{value}) is more than the bill (₹{payable:.2f})")
+    return value
+
+
+async def _check_points(customer_id: str, points: int, year: int, already_on_bill: int, session):
+    """Inside the bill transaction. `already_on_bill` = this bill's own points before an
+    edit, which _balance has already subtracted."""
+    if not points:
+        return
+    if not customer_id:
+        raise HTTPException(status_code=400, detail="No customer on this job to redeem points for")
+    available = await loyalty._balance(customer_id, year, session=session) + already_on_bill
+    if points > available:
+        raise HTTPException(status_code=409, detail=f"Only {max(0, available)} point{'' if available == 1 else 's'} left from {year}")
+
 
 # Set by server.py's lifespan (and by tests/conftest.py) once Mongo is connected.
 db = None
@@ -264,7 +286,10 @@ async def create_service_bill(body: ServiceBillCreate, current_user=Depends(veri
     totals  = calc_bill_totals([{"unit_price": i["unit_price"], "qty": i["qty"], "gst_rate": i["gst_rate"], "discount": i.get("discount", 0)} for i in items_out])
     # Apply discount off grand_total (post-GST). Clamped 0..grand_total.
     discount = max(0.0, min(float(body.discount or 0), totals["grand_total"]))
-    net_total = round(totals["grand_total"] - discount, 2)
+    points = int(body.points_redeemed or 0)
+    points_year = loyalty.bill_points_year(ist_now().year)
+    points_value = _points_value(points, totals["grand_total"] - discount)
+    net_total = round(totals["grand_total"] - discount - points_value, 2)
     # Bill number derives from job number — no separate counter consumed
     bill_no = job.get("job_number", "").replace("SRV", "SRV-B")
 
@@ -283,6 +308,9 @@ async def create_service_bill(body: ServiceBillCreate, current_user=Depends(veri
         "labour_charges": body.labour_charges or 0,
         **totals,
         "discount":       discount,
+        "points_redeemed": points,
+        "points_year":    points_year,
+        "points_value":   points_value,
         "net_total":      net_total,
         "amount_in_words": amount_in_words(net_total),
         "payment_mode":   body.payment_mode or "Cash",
@@ -300,6 +328,7 @@ async def create_service_bill(body: ServiceBillCreate, current_user=Depends(veri
         async def _txn(s):
             nonlocal inserted_id
             touched.clear()   # a retried transaction must not double-count
+            await _check_points(doc["customer_id"], points, points_year, 0, s)
             needs = await _aggregate_bill_needs(body.items or [], session=s)
             shortages = await _collect_shortages(needs, session=s)
             if shortages:
@@ -391,13 +420,21 @@ async def update_service_bill(bill_id: str, body: ServiceBillCreate, current_use
     # Discount: use new value if provided, else keep existing
     discount_raw = body.discount if body.discount is not None else bill.get("discount", 0)
     discount = max(0.0, min(float(discount_raw or 0), totals["grand_total"]))
-    net_total = round(totals["grand_total"] - discount, 2)
+    old_points = int(bill.get("points_redeemed") or 0)
+    points = old_points if body.points_redeemed is None else int(body.points_redeemed)
+    # The pot is fixed by the bill's own date, so an edit next January still spends the same year.
+    points_year = bill.get("points_year") or loyalty.bill_points_year(int((bill.get("bill_date") or "")[-4:] or ist_now().year))
+    points_value = _points_value(points, totals["grand_total"] - discount)
+    net_total = round(totals["grand_total"] - discount - points_value, 2)
 
     update = {
         "items":           items_out,
         "payment_mode":    body.payment_mode or bill.get("payment_mode", "Cash"),
         "updated_at":      utcnow(),
         "discount":        discount,
+        "points_redeemed": points,
+        "points_year":     points_year,
+        "points_value":    points_value,
         "net_total":       net_total,
         "amount_in_words": amount_in_words(net_total),
         **totals,
@@ -423,6 +460,7 @@ async def update_service_bill(bill_id: str, body: ServiceBillCreate, current_use
     async with await _db.client.start_session() as session:
         async def _txn(s):
             touched.clear()   # a retried transaction must not double-count
+            await _check_points(bill.get("customer_id", ""), points, points_year, old_points, s)
             # Step 1: restore stock from old items
             old_needs = await _aggregate_bill_needs(old_items, session=s)
             for _, need in old_needs.items():
