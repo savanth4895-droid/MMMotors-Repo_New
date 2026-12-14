@@ -145,6 +145,14 @@ export const debtApi = {
   summary:    ()          => api.get('/debts/summary'),
 };
 
+export const loyaltyApi = {
+  list:             (params) => api.get('/loyalty', { params }),
+  balance:          (customerId) => api.get(`/loyalty/balance/${customerId}`),
+  redeem:           (d)      => api.post('/loyalty/redeem', d),
+  redemptions:      (params) => api.get('/loyalty/redemptions', { params }),
+  deleteRedemption: (id)     => api.delete(`/loyalty/redemptions/${id}`),
+};
+
 export const billsApi = {
   list:   (params) => api.get('/service-bills', { params }),
   get:    (id)     => api.get(`/service-bills/${id}`),
