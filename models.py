@@ -273,6 +273,8 @@ class ServiceBillCreate(BaseModel):
     payment_mode:    Optional[str] = "Cash"
     notes:           Optional[str] = ""
     discount:        Optional[float] = Field(0, ge=0)
+    # Loyalty points spent on this bill (post-GST, like `discount`). None on edit = keep.
+    points_redeemed: Optional[int]   = Field(None, ge=0)
 
 class ServiceBillUpdate(BaseModel):
     items:           Optional[List[BillLineItem]] = None
