@@ -30,7 +30,7 @@ Motorcycle dealership management system. React + Vite frontend. FastAPI + MongoD
 ├── database.py        # Shared DB state, auth helpers, GST utils, normalizers
 ├── google-sheet-sync.gs  # Apps Script pasted into the shop's sales spreadsheet
 ├── google-drive-backup.gs # Apps Script (own project) — nightly backup ZIP to Google Drive
-├── tests/             # pytest, no real DB: GST, change history, auth/backup, stock flows (conftest.py = in-memory Mongo)
+├── tests/             # pytest, no real DB: GST, change history, auth/backup, stock flows, loyalty (conftest.py = in-memory Mongo)
 ├── .github/workflows/checks.yml  # CI: pytest on Python 3.11 + npm build on every push
 ├── requirements.txt
 ├── render.yaml
@@ -244,6 +244,7 @@ All routes on `api_router` are under `/api`. Import routes under `/api/import`.
 | Change history   | `GET /audit-log?entity=&entity_id=&search=` — admin, newest first |
 | Bike bookings    | CRUD `/vehicle-bookings` (list adds `in_stock_matches`; delete admin-only) |
 | Diagnostics      | `GET /auth/client-ip` — admin, the IP the lockout sees |
+| Loyalty          | `GET /loyalty?year=` — every customer's points for a calendar year, computed live · `GET /loyalty/redemptions?year=&customer_id=` · `POST /loyalty/redeem` · `DELETE /loyalty/redemptions/{id}` (admin) · `GET /loyalty/balance/{customer_id}` — last year's spendable points (loyalty or service page) |
 
 Import supports entities: `customers`, `vehicles`, `sales`, `service`, `parts`, `staff`
 
@@ -272,6 +273,7 @@ Import supports entities: `customers`, `vehicles`, `sales`, `service`, `parts`, 
 - `counters` — auto-increment sequences via `next_sequence()`
 - `vehicle_bookings` — advance bookings for new bikes (`booking_number` BKG-000001 unique, `status` waiting → arrived → delivered | cancelled)
 - `audit_log` — change history (TTL 2 years on `at`); `service_jobs` also carry `feedback_token` / `feedback_rating` / `feedback_comment`
+- `loyalty_redemptions` — off-bill redemptions (points spent on a bill live on the bill: `service_bills.points_redeemed` / `points_year` / `points_value`): one doc per redemption (`customer_id`, `year`, `points`, `value`, `notes`, `redeemed_by`). Points earned are never stored; see Key Conventions → Loyalty points
 
 ---
 
@@ -363,10 +365,24 @@ Mirrors each sale into the shop's long-standing "M M Motors Sales" spreadsheet, 
 - Transport is an Apps Script web app (`google-sheet-sync.gs`, pasted into the sheet), not the Sheets API: no service-account key to store and **no new Python dependency** — `_sheet_post` uses `urllib` on a worker thread via `asyncio.to_thread`. Chosen over a service account because the owner sets it up, and it is five minutes of clicking versus a Google Cloud project.
 - `_sheet_cells(sale)` is the only place the column layout lives; the script writes whatever letters it is handed. Columns **A** (brand/salesperson), **O** (RTO Done), **R** (Page Number) and the unused insurance/EMI/LAN/UTR block are deliberately absent — the owner fills those by hand, and a `None` would tell the script to leave a cell alone rather than clear it, so every mapped value is a string.
 - Dates go out as `3-Nov-2026` to match 690 existing rows. `_sheet_date` accepts both app formats (ISO and `03 Nov 2026`) and passes anything unparseable through rather than blanking it.
-- Rows are matched on **chassis number** (column K) because the sheet has no invoice column. A blank chassis always appends. Deleting a sale deletes the row, which shifts rows below — noted in DEPLOY.md in case another tab references row numbers.
+- Rows are matched on **invoice number** (column AE), written by the app itself, with **chassis number** (column K) as the fallback for rows that predate AE — their first sync finds them by chassis and fills AE in. Chassis alone was the key until a duplicate chassis overwrote an unrelated sale's row: the script reported success, so nothing showed a problem. The column letter lives in `SHEET_INVOICE_COL` (common.py) and `INVOICE_COL` (the script) and must match in both. Deleting a sale deletes the row, which shifts rows below — noted in DEPLOY.md in case another tab references row numbers.
 - `_sheet_sync` runs **after** the sale is committed, never inside the transaction, and never raises: the app is the record of truth and the sheet a copy. It stamps `sheet_synced_at` / `sheet_sync_error` on the sale. A failure is recorded and surfaced, never swallowed — a silent `except: pass` here is the bug pattern that let the old stock drift go unnoticed.
 - It is awaited rather than backgrounded so the save response can report the outcome; the cost is up to `SHEETS_TIMEOUT_S` (8s) added to a save while Google is slow. Switch to `BackgroundTasks` if that ever bites.
 - The frontend marks a sale as unsynced **only when `sheet_sync_error` is set**, so an install that never attempted a sync shows no markers. Red ⟳ on the row retries via `POST /sales/{id}/sheet-sync`; a "Not in sheet (n)" chip filters the list.
+- Every row also carries a **faded ⟳** (`.sheet-warn.is-ok`), hitting the same endpoint, shown whenever `sheetOn` — any sale carrying either stamp, which is how the page knows the sheet is configured without a settings endpoint. It exists because a successful write is not a guarantee the row is still there: a row deleted or overwritten in the sheet by hand leaves no trace in the app, and the error-only marker gave no way to push it back.
+
+### Loyalty points (07 Dec 2026)
+Service billing earns points, redeemable at the end of the calendar year. Owner's rules: **₹100 billed = 1 point, 1 point = ₹5** (5% back), **service bills only** — a vehicle sale earns nothing — and a **calendar** year, not the financial one. The constants are `RUPEES_PER_POINT` / `POINT_VALUE` in `routes/loyalty.py`, and the API hands them to the page so the UI never hardcodes the rate.
+
+- **Earned points are derived, never stored.** `_earned(year)` sums `net_total` (what the customer actually paid, post-discount) over that year's service bills and `_points()` floors the year's *total*, not each bill — three ₹99 bills still earn 2 points. An edited, discounted or deleted bill therefore corrects the balance by itself: no ledger to drift, no backfill when the feature is switched on, and last year's pot cannot be disturbed by this year's work.
+- **Only redemptions are written**, because nothing else records them. Balance = earned − redeemed, always a subtraction, so deleting a mistaken redemption (owner only) returns the points with no compensating entry.
+- **Year matching is on the `bill_date` string.** Service bills store `'07 Dec 2026'` for display, so the query is `{"bill_date": {"$regex": r"\s2026$"}}` rather than a date range. Using the IST display date rather than `created_at` keeps a bill raised late on 31 Dec in the right year.
+- **Bills with no `customer_id` are skipped** — nothing to credit. In practice there are none: `ServiceJobCreate.customer_id` is required and the route 404s on an unknown customer. A bill can outlive its customer record, so the page shows `(deleted customer)` rather than dropping the row.
+- **Two ways to redeem.** Off-bill on the Loyalty page (a `loyalty_redemptions` doc: free labour / a part / cash), or **on a service bill** (owner's decision, 10 Dec 2026, replacing the earlier off-bill-only rule). Both draw on the same pot: `_redeemed()` sums the collection *and* bills' `points_redeemed` by `points_year`.
+- **On a bill** (`ServiceBillCreate.points_redeemed`; `None` on edit = keep). Owner's rules: **post-GST**, taken off after the bill-level `discount` exactly like it (taxable value, CGST/SGST and GSTR-1 untouched; confirm with the CA); **last year's pot only** (`bill_points_year()` = bill year − 1); **no cap or minimum** beyond the balance and the bill (`points × POINT_VALUE ≤ grand_total − discount`, else 400). Stored as `points_redeemed`, `points_year` (fixed by the bill's own date, so a January edit spends the same pot) and `points_value`; `net_total` = grand_total − discount − points_value, so a redeemed bill earns only on what was paid.
+- **Symmetric like stock:** the balance check (409 when short) runs inside the bill's create/edit transaction, and since the spent points live on the bill, an edit moves only the difference and a delete returns them. `ServiceBillModal` reads `GET /loyalty/balance/{customer_id}` (PAGE_ACCESS `loyalty/balance` → loyalty or service), has a points input with Max, and prints a "Loyalty points" line. Pinned by `tests/test_loyalty.py`.
+- shortcut: balance is read then written without a lock (as with `POST /loyalty/redeem`), so two bills for one customer in the same second could both pass. A last-year bill edited down after its points were spent leaves a negative balance.
+- Gated behind its own page id `loyalty` (`PAGE_ACCESS`), so only the owner and staff explicitly granted the page can see or spend points.
 
 ### Sale fittings
 Accessories supplied with a bike (tank cover, seat cover, foot rest, grills) are ordinary `spare_parts` rows, so reorder levels, the priority star, purchase bills and the alerts above all apply. The missing piece was that sales never touched stock.
