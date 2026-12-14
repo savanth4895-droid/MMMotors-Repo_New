@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { partsApi, billsApi, errMsg } from '../../api/client';
+import { partsApi, billsApi, loyaltyApi, errMsg } from '../../api/client';
 import { notifyLowStock } from '../../utils/lowStockToast';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
@@ -36,7 +36,7 @@ const emptyRow = () => ({ description:'', hsn:'9987', qty:1, unit_price:0, gst_r
 //  SERVICE BILL MODAL  (named export — also used from other pages)
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── Print Bill ───────────────────────────────────────────────────────────────
-function printBill(rawJob, rawBill, rawRows, total, taxable, cgst, sgst, discount = 0, preDiscount = null) {
+function printBill(rawJob, rawBill, rawRows, total, taxable, cgst, sgst, discount = 0, preDiscount = null, points = 0, pointsVal = 0) {
   const job = escapeDeep(rawJob), bill = escapeDeep(rawBill), rows = escapeDeep(rawRows);
   const RS = '₹';
   const fmt2 = n => Number(n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -136,8 +136,9 @@ function printBill(rawJob, rawBill, rawRows, total, taxable, cgst, sgst, discoun
         <div class="tot-row"><span>Taxable Amount</span><span>${RS}${fmt2(taxable)}</span></div>
         <div class="tot-row"><span>CGST</span><span>${RS}${fmt2(cgst)}</span></div>
         <div class="tot-row"><span>SGST</span><span>${RS}${fmt2(sgst)}</span></div>
-        ${disc > 0 ? `<div class="tot-row"><span>Subtotal</span><span>${RS}${fmtI(subtotalVal)}</span></div>
-        <div class="tot-row"><span>Discount</span><span>- ${RS}${fmtI(disc)}</span></div>` : ''}
+        ${disc > 0 || pointsVal > 0 ? `<div class="tot-row"><span>Subtotal</span><span>${RS}${fmtI(subtotalVal)}</span></div>` : ''}
+        ${disc > 0 ? `<div class="tot-row"><span>Discount</span><span>- ${RS}${fmtI(disc)}</span></div>` : ''}
+        ${pointsVal > 0 ? `<div class="tot-row"><span>Loyalty points (${Number(points)})</span><span>- ${RS}${fmtI(pointsVal)}</span></div>` : ''}
         <div class="tot-row grand"><span>Total</span><span>${RS}${fmtI(total)}</span></div>
       </div>
     </div>
@@ -181,6 +182,7 @@ export function ServiceBillModal({ job, onClose }) {
   const [rows, setRows]         = useState([emptyRow()]);
   const [payMode, setPayMode]   = useState('Cash');
   const [discount, setDiscount] = useState(0);
+  const [points, setPoints]     = useState(0);
   const [inited, setInited]     = useState(false);
   const [barcodeVal, setBarcodeVal] = useState('');
   const [scanning, setScanning]     = useState(false);
@@ -273,9 +275,19 @@ export function ServiceBillModal({ job, onClose }) {
       })));
       setPayMode(existingBill.payment_mode || 'Cash');
       setDiscount(Number(existingBill.discount || 0));
+      setPoints(Number(existingBill.points_redeemed || 0));
     }
     setInited(true);
   }
+
+  // Last year's loyalty pot (server rule). Staff without loyalty/service access get a 403 → no row.
+  const { data:loyaltyData } = useQuery({
+    queryKey: ['loyalty-balance', job.customer_id],
+    queryFn: () => loyaltyApi.balance(job.customer_id),
+    enabled: !!job.customer_id,
+    retry: false,
+  });
+  const loyalty = loyaltyData?.data;
 
   const { data:partsData } = useQuery({
     queryKey: ['parts-list'],
@@ -318,7 +330,13 @@ export function ServiceBillModal({ job, onClose }) {
   const sgst           = Math.round((gstTotal - cgst) * 100) / 100;   // CGST+SGST == GST total
   const preDiscount    = Math.round(netTotal);
   const discountVal    = Math.max(0, Math.min(Number(discount)||0, preDiscount));
-  const grandTotal     = preDiscount - discountVal;
+  const pointValue     = loyalty?.point_value || 0;
+  // The balance already counts this bill's saved points as spent, so add them back.
+  const ownPoints      = existingBill && existingBill.points_year === loyalty?.year ? Number(existingBill.points_redeemed || 0) : 0;
+  const maxPoints      = loyalty ? Math.max(0, Math.min(loyalty.balance + ownPoints, pointValue ? Math.floor((preDiscount - discountVal) / pointValue) : 0)) : 0;
+  const pointsUsed     = Math.max(0, Math.min(Math.floor(Number(points) || 0), maxPoints));
+  const pointsVal      = pointsUsed * pointValue;
+  const grandTotal     = preDiscount - discountVal - pointsVal;
   const freeItemsValue = freeRows.reduce((s,r) => s + r.unit_price*r.qty, 0);
 
   const saveMut = useMutation({
@@ -326,6 +344,7 @@ export function ServiceBillModal({ job, onClose }) {
       const payload = {
         job_id: jobId, payment_mode: payMode,
         discount: discountVal,
+        points_redeemed: pointsUsed,
         items: validRows.map(r => ({
           description: r.description, hsn_code: r.hsn||'9987',
           qty: Number(r.qty), unit_price: Number(r.unit_price),
@@ -350,6 +369,8 @@ export function ServiceBillModal({ job, onClose }) {
       qc.invalidateQueries(['service-stats']);
       qc.invalidateQueries(['parts-list']);
       qc.invalidateQueries(['parts-stats']);
+      qc.invalidateQueries(['loyalty-balance']);
+      qc.invalidateQueries(['loyalty']);
       onClose();
     },
     onError: e => {
@@ -481,6 +502,25 @@ export function ServiceBillModal({ job, onClose }) {
                   />
                 </div>
               </div>
+              {loyalty && (loyalty.balance + ownPoints > 0 || pointsUsed > 0) && (
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, padding:'6px 0', borderBottom:`1px solid ${C.border}`, fontSize:12 }}>
+                  <label htmlFor="sb-points" style={{ color:C.muted }}>
+                    Loyalty points
+                    <div style={{ fontSize:10 }}>{loyalty.balance + ownPoints} from {loyalty.year} · {RS}{pointValue}/pt</div>
+                  </label>
+                  <div style={{ display:'flex', alignItems:'center', gap:4 }}>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPoints(maxPoints)}>Max</button>
+                    <input id="sb-points"
+                      type="number" min="0" max={maxPoints} step="1"
+                      value={points}
+                      onChange={e => setPoints(e.target.value)}
+                      onFocus={e => e.target.select()}
+                      style={{ ...inp, width:64, padding:'4px 8px', textAlign:'right', fontSize:12 }}
+                    />
+                    <span style={{ color:C.gold, minWidth:56, textAlign:'right' }}>− {RS}{fmtI(pointsVal)}</span>
+                  </div>
+                </div>
+              )}
               <TotRow label="Total"          val={`${RS}${fmtI(grandTotal)}`} bold gold />
               <div style={{ fontSize:10, color:C.muted, fontStyle:'italic', textAlign:'right', marginTop:4 }}>
                 {numWords(grandTotal)} Rupees Only
@@ -503,7 +543,7 @@ export function ServiceBillModal({ job, onClose }) {
       <ModalFoot>
         <button onClick={onClose} className="btn btn-ghost">Cancel</button>
         {existingBill && (
-          <button onClick={() => printBill(job, existingBill, validRows, grandTotal, taxable, cgst, sgst, discountVal, preDiscount)}
+          <button onClick={() => printBill(job, existingBill, validRows, grandTotal, taxable, cgst, sgst, discountVal, preDiscount, pointsUsed, pointsVal)}
             className="btn btn-ghost" style={{ color:C.gold, borderColor:'rgba(184,134,11,.4)' }}>
             🖨 Print Bill
           </button>
