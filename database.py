@@ -107,6 +107,8 @@ PAGE_ACCESS = {
     "dashboard":           {"dashboard", "reports"},
     "reports":             {"reports", "dashboard"},
     "debts":               {"debt"},
+    "loyalty":             {"loyalty"},
+    "loyalty/balance":     {"loyalty", "service"},   # service bill modal shows + spends points
     "expenses":            {"expenses"},
     "accident-estimates":  {"accident-estimate"},
     "upload":              {"sales", "customers", "service"},   # service: check-in photos
