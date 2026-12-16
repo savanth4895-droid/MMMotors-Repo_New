@@ -4,6 +4,7 @@ import { partsApi, errMsg } from '../../api/client';
 import toast from 'react-hot-toast';
 import { useConfirm } from '../../components/ConfirmModal';
 import { escapeDeep } from '../../utils/escapeHtml';
+import { CATEGORIES } from './shared';
 
 // ── Parts Order Modal (low stock) ────────────────────────────────────
 export function PartsOrderModal({ onClose }) {
@@ -76,19 +77,41 @@ export function PartsOrderModal({ onClose }) {
     finally { setBulkDeleting(false); }
   };
 
-  const startEdit = (p) => setEditing(prev => ({ ...prev, [p.id]: { reorder_level: p.reorder_level } }));
+  // Order qty is not a part field — it only matters for this list, so it lives in localStorage.
+  const [orderQty, setOrderQty] = useState(() => { try { return JSON.parse(localStorage.getItem('mm_parts_order_qty')) || {}; } catch { return {}; } });
+  const qtyOf = (p) => orderQty[p.id] ?? Math.max((p.reorder_level||5) - p.stock + 10, 10);
+
+  const startEdit = (p) => setEditing(prev => ({ ...prev, [p.id]: { name: p.name, brand: p.brand || '', category: p.category || '', reorder_level: p.reorder_level, order_qty: qtyOf(p) } }));
   const cancelEdit = (id) => setEditing(prev => { const n={...prev}; delete n[id]; return n; });
+  const setField = (id, key, val) => setEditing(prev => ({ ...prev, [id]: { ...prev[id], [key]: val } }));
 
   const saveEdit = async (p) => {
+    const e = editing[p.id];
+    if (!e.name.trim()) return toast.error('Name required');
     setSaving(prev => ({ ...prev, [p.id]: true }));
     try {
-      await partsApi.update(p.id, { reorder_level: Number(editing[p.id].reorder_level) });
+      await partsApi.update(p.id, { name: e.name.trim(), brand: e.brand, category: e.category, reorder_level: Number(e.reorder_level) });
+      const next = { ...orderQty, [p.id]: Math.max(0, Number(e.order_qty) || 0) };
+      setOrderQty(next);
+      localStorage.setItem('mm_parts_order_qty', JSON.stringify(next));
       qc.invalidateQueries(['parts-low-stock-order']);
       qc.invalidateQueries(['parts']);
-      toast.success('Reorder level updated');
+      toast.success('Part updated');
       cancelEdit(p.id);
-    } catch { toast.error('Failed to update'); }
+    } catch(err) { toast.error(errMsg(err, 'Failed to update')); }
     finally { setSaving(prev => ({ ...prev, [p.id]: false })); }
+  };
+
+  const deletePart = async (p) => {
+    if (!(await confirm(`Delete "${p.name}" (${p.part_number}) from inventory? This cannot be undone.`))) return;
+    try {
+      await partsApi.delete(p.id);
+      qc.invalidateQueries(['parts-low-stock-order']);
+      qc.invalidateQueries(['parts']);
+      qc.invalidateQueries(['parts-stats']);
+      setSelected(prev => { const n = new Set(prev); n.delete(p.id); return n; });
+      toast.success('Part deleted');
+    } catch(err) { toast.error(errMsg(err, 'Failed to delete')); }
   };
 
   const toggleOrdered = async (p) => {
@@ -128,7 +151,7 @@ export function PartsOrderModal({ onClose }) {
         <td>${p.category||'—'}</td>
         <td style="color:#dc2626;font-weight:700">${p.stock}</td>
         <td>${p.reorder_level}</td>
-        <td>${p.reorder_level - p.stock + 10}</td>
+        <td>${qtyOf(p)}</td>
       </tr>`).join('');
     const html = `<!DOCTYPE html><html><head><title>Parts Reorder List</title>
     <style>body{font-family:Arial,sans-serif;padding:24px}h2{margin-bottom:4px}p{color:#666;font-size:12px;margin-bottom:16px}
@@ -289,7 +312,9 @@ export function PartsOrderModal({ onClose }) {
                       </td>
                       <td className="mono" style={{ padding:'10px 16px', fontSize:10, color:'var(--blue)' }}>{p.part_number}</td>
                       <td style={{ padding:'10px 16px', fontSize:11, fontWeight:600 }}>
-                        {p.name}
+                        {isEditing
+                          ? <input aria-label="Name" value={editing[p.id].name} onChange={e => setField(p.id, 'name', e.target.value)} style={{ ...inp, minWidth:140 }} autoFocus />
+                          : p.name}
                         {p.ordered_at && (
                           <span style={{ display:'block', fontSize:9, fontWeight:600, color:'var(--color-success)' }}>
                             Ordered {new Date(p.ordered_at).toLocaleDateString('en-IN', { day:'2-digit', month:'short' })}
@@ -297,22 +322,37 @@ export function PartsOrderModal({ onClose }) {
                           </span>
                         )}
                       </td>
-                      <td style={{ padding:'10px 16px', fontSize:10, color:'var(--muted)' }}>{p.brand||'—'}</td>
-                      <td style={{ padding:'10px 16px', fontSize:10, color:'var(--muted)' }}>{p.category||'—'}</td>
+                      <td style={{ padding:'10px 16px', fontSize:10, color:'var(--muted)' }}>
+                        {isEditing
+                          ? <input aria-label="Brand" value={editing[p.id].brand} onChange={e => setField(p.id, 'brand', e.target.value)} style={{ ...inp, width:80 }} />
+                          : p.brand||'—'}
+                      </td>
+                      <td style={{ padding:'10px 16px', fontSize:10, color:'var(--muted)' }}>
+                        {isEditing
+                          ? <select aria-label="Category" value={editing[p.id].category} onChange={e => setField(p.id, 'category', e.target.value)} style={{ ...inp, width:110 }}>
+                              <option value="">—</option>
+                              {[...new Set([...CATEGORIES, editing[p.id].category].filter(Boolean))].map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                          : p.category||'—'}
+                      </td>
                       <td style={{ padding:'10px 16px' }}>
                         <span style={{ fontSize:14, fontWeight:800, color:p.stock===0?'var(--color-error)':'var(--color-warn)' }}>{p.stock}</span>
                       </td>
                       <td style={{ padding:'10px 16px', fontSize:11, color:'var(--muted)' }}>
                         {isEditing ? (
-                          <input type="number" min="1" value={editing[p.id].reorder_level}
-                            onChange={e => setEditing(prev => ({ ...prev, [p.id]: { ...prev[p.id], reorder_level: e.target.value } }))}
-                            style={{ ...inp, width:60 }} autoFocus />
+                          <input type="number" min="0" aria-label="Reorder level" value={editing[p.id].reorder_level}
+                            onChange={e => setField(p.id, 'reorder_level', e.target.value)}
+                            style={{ ...inp, width:60 }} />
                         ) : p.reorder_level}
                       </td>
                       <td style={{ padding:'10px 16px' }}>
-                        <span style={{ fontSize:12, fontWeight:700, color:'var(--accent)' }}>
-                          {Math.max((p.reorder_level||5) - p.stock + 10, 10)} units
-                        </span>
+                        {isEditing ? (
+                          <input type="number" min="0" aria-label="Order quantity" value={editing[p.id].order_qty}
+                            onChange={e => setField(p.id, 'order_qty', e.target.value)}
+                            style={{ ...inp, width:70 }} />
+                        ) : (
+                          <span style={{ fontSize:12, fontWeight:700, color:'var(--accent)' }}>{qtyOf(p)} units</span>
+                        )}
                       </td>
                       <td style={{ padding:'10px 12px', whiteSpace:'nowrap' }}>
                         {isEditing ? (
@@ -336,6 +376,10 @@ export function PartsOrderModal({ onClose }) {
                               title={p.ordered_at ? 'Clear the order mark' : 'Record that you have ordered this from the vendor'}
                               style={{ padding:'3px 8px', background: p.ordered_at ? 'transparent' : 'rgba(34,197,94,.1)', border:`1px solid ${p.ordered_at ? 'var(--border)' : 'rgba(34,197,94,.35)'}`, borderRadius:3, color: p.ordered_at ? 'var(--muted)' : 'var(--color-success)', fontSize:10, cursor:'pointer' }}>
                               {p.ordered_at ? 'Not ordered' : 'Mark ordered'}
+                            </button>
+                            <button onClick={() => deletePart(p)} title="Delete this part from inventory"
+                              style={{ padding:'3px 8px', background:'rgba(239,68,68,.08)', border:'1px solid rgba(239,68,68,.35)', borderRadius:3, color:'var(--color-error)', fontSize:10, cursor:'pointer' }}>
+                              Delete
                             </button>
                           </div>
                         )}
