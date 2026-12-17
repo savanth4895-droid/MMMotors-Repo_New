@@ -12,7 +12,7 @@
  */
 
 // Must match SHEETS_WEBHOOK_SECRET in Render. Change it here and there together.
-var SHARED_SECRET = 'PUT-THE-SAME-LONG-RANDOM-STRING-HERE';
+var SHARED_SECRET = 'Xk9#vP2$mR7*wL4!nB8&yZ3%q';
 
 // The tab to write to, by its gid (the number in the sheet's URL). Survives renaming.
 var SHEET_GID = 30546625;
