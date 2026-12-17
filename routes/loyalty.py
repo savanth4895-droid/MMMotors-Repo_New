@@ -5,8 +5,8 @@ bills they paid in it, so an edited, discounted or deleted bill corrects itself 
 there is nothing to backfill or reconcile. Only redemptions are written down, because
 nothing else records them.
 
-Earning is service bills only — a vehicle sale does not earn — and only for customers
-who bought a vehicle here (have a sale on the Sales page). See CLAUDE.md.
+Earning is service bills only — a vehicle sale does not earn — and only on a bike that
+was sold here to that customer, not on an old bike they bring in. See CLAUDE.md.
 """
 import re
 from typing import Optional
@@ -42,18 +42,34 @@ def _points(spend: float) -> int:
     return int(max(0.0, spend) // RUPEES_PER_POINT)
 
 
-async def _vehicle_buyers(session=None) -> tuple:
-    """Owner's rule (Dec 2026): only customers who bought a vehicle here earn points.
-    Matched on customer id or 10-digit mobile, so a buyer whose service job sits under a
-    second customer record with the same number still counts. A deleted sale removes it."""
-    ids, mobiles = set(), set()
-    async for s in db.sales.find({}, {"customer_id": 1, "customer_mobile": 1}, session=session):
-        if s.get("customer_id"):
-            ids.add(str(s["customer_id"]))
-        m = _mobile10(s.get("customer_mobile"))
-        if len(m) == 10:
-            mobiles.add(m)
-    return ids, mobiles
+def _plate(s) -> str:
+    """'ka-07 ab 1234' → 'KA07AB1234', so spacing and dashes never break a match."""
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+
+
+async def _sold_bikes(session=None) -> dict:
+    """Owner's rule (Dec 2026): points are earned only on the bike bought here, not on an
+    old bike the same customer brings in. {"V:<reg no>" / "C:<chassis>": [(customer_id,
+    mobile10)]} for every sale, so a bill is matched to the sold bike first and then to
+    its buyer. A deleted sale removes its bike."""
+    out: dict = {}
+    async for s in db.sales.find({}, {"customer_id": 1, "customer_mobile": 1, "vehicle_number": 1,
+                                      "chassis_number": 1}, session=session):
+        buyer = (str(s.get("customer_id") or ""), _mobile10(s.get("customer_mobile")))
+        for kind, val in (("V", s.get("vehicle_number")), ("C", s.get("chassis_number"))):
+            if _plate(val):
+                out.setdefault(f"{kind}:{_plate(val)}", []).append(buyer)
+    return out
+
+
+def _bill_is_for_sold_bike(bill: dict, job: dict, sold: dict) -> bool:
+    """The bill's bike (reg no on the bill or job card, or the job's chassis) was sold here
+    to this same customer, matched on customer id or 10-digit mobile."""
+    keys = {f"V:{_plate(bill.get('vehicle_number'))}", f"V:{_plate(job.get('vehicle_number'))}",
+            f"C:{_plate(job.get('chassis_number'))}"} - {"V:", "C:"}
+    cid, mob = (bill.get("customer_id") or "").strip(), _mobile10(bill.get("customer_mobile"))
+    return any(b_cid == cid or (len(mob) == 10 and b_mob == mob)
+               for k in keys for b_cid, b_mob in sold.get(k, []))
 
 
 async def _earned(year: int, session=None) -> dict:
@@ -67,18 +83,23 @@ async def _earned(year: int, session=None) -> dict:
     year; store an ISO bill date and index it if the page ever feels slow.
     """
     out: dict = {}
-    buyer_ids, buyer_mobiles = await _vehicle_buyers(session)
-    cur = db.service_bills.find(
+    sold = await _sold_bikes(session)
+    bills = await db.service_bills.find(
         {"bill_date": {"$regex": rf"\s{year}$"}},
-        {"customer_id": 1, "customer_mobile": 1, "net_total": 1, "grand_total": 1},
+        {"customer_id": 1, "customer_mobile": 1, "vehicle_number": 1, "job_id": 1,
+         "net_total": 1, "grand_total": 1},
         session=session,
-    )
-    async for b in cur:
+    ).to_list(None)
+    # Bills carry the reg no but not the chassis; the job card has both
+    job_ids = [obj_id(b["job_id"]) for b in bills if _OID_RE.match(str(b.get("job_id") or ""))]
+    jobs = {str(j["_id"]): j async for j in db.service_jobs.find(
+        {"_id": {"$in": job_ids}}, {"vehicle_number": 1, "chassis_number": 1}, session=session)}
+    for b in bills:
         cid = (b.get("customer_id") or "").strip()
         if not cid:
             continue                       # no customer on the bill, nothing to credit
-        if cid not in buyer_ids and _mobile10(b.get("customer_mobile")) not in buyer_mobiles:
-            continue                       # service-only customer: never bought a vehicle here
+        if not _bill_is_for_sold_bike(b, jobs.get(str(b.get("job_id") or ""), {}), sold):
+            continue                       # a bike not bought here, or bought by someone else
         row = out.setdefault(cid, {"spend": 0.0, "bills": 0})
         # A bill paid fully by points or discount has net_total 0 and earns nothing; only a missing field falls back
         paid = b.get("net_total") if b.get("net_total") is not None else b.get("grand_total")
