@@ -61,7 +61,9 @@ async def _earned(year: int, session=None) -> dict:
         if not cid:
             continue                       # no customer on the bill, nothing to credit
         row = out.setdefault(cid, {"spend": 0.0, "bills": 0})
-        row["spend"] += float(b.get("net_total") or b.get("grand_total") or 0)
+        # A bill paid fully by points or discount has net_total 0 and earns nothing; only a missing field falls back
+        paid = b.get("net_total") if b.get("net_total") is not None else b.get("grand_total")
+        row["spend"] += float(paid or 0)
         row["bills"] += 1
     return out
 
@@ -170,6 +172,9 @@ async def redeem_points(body: RedeemCreate, current_user=Depends(verify_token)):
     redeeming for the same customer in the same second could both pass. One shop, one
     counter; a wrong entry is visible and can be deleted.
     """
+    pot = bill_points_year(ist_now().year)   # same rule as bills: last year's pot only
+    if body.year != pot:
+        raise HTTPException(status_code=400, detail=f"Only {pot} points can be redeemed now")
     balance = await _balance(body.customer_id, body.year)
     if body.points > balance:
         raise HTTPException(
