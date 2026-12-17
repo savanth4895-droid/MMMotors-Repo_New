@@ -192,6 +192,8 @@ async def _ensure_indexes():
     # service_bills
     await db.service_bills.create_index("bill_number", unique=True)
     await db.service_bills.create_index("job_id")
+    # loyalty — every balance is read for one year at a time
+    await db.loyalty_redemptions.create_index([("year", 1), ("customer_id", 1)])
     # spare_parts
     await db.spare_parts.create_index("part_number", unique=True)
     await db.spare_parts.create_index("category")
@@ -317,7 +319,8 @@ import routes.backup
 import routes.accident
 import routes.followups
 import routes.vehicle_bookings
-_DB_MODULES = [common, routes.files, routes.auth, routes.customers, routes.vehicles, routes.sales, routes.service, routes.service_bills, routes.purchasing, routes.parts, routes.reports, routes.imports, routes.ledger, routes.backup, routes.accident, routes.followups, routes.vehicle_bookings]
+import routes.loyalty
+_DB_MODULES = [common, routes.files, routes.auth, routes.customers, routes.vehicles, routes.sales, routes.service, routes.service_bills, routes.purchasing, routes.parts, routes.reports, routes.imports, routes.ledger, routes.backup, routes.accident, routes.followups, routes.vehicle_bookings, routes.loyalty]
 # Helpers server.py itself uses (middleware, lifespan) — imported after registration
 from routes.service import _invalidate_service_due_cache
 
