@@ -15,10 +15,12 @@ export function Btn({ onClick, disabled, children, color = 'var(--accent)', styl
 }
 
 // Ghost / outline button
-export function GhostBtn({ onClick, children, sm = false, style = {} }) {
+export function GhostBtn({ onClick, children, sm = false, style = {}, disabled, title }) {
   return (
     <button
       onClick={onClick}
+      disabled={disabled}
+      title={title}
       className={`btn btn-ghost${sm ? ' btn-sm' : ''}`}
       style={style}
     >{children}</button>
