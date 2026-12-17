@@ -58,6 +58,10 @@ def default_milestones() -> Dict[str, bool]:
 SHEETS_WEBHOOK_URL    = os.getenv("SHEETS_WEBHOOK_URL", "").strip()
 SHEETS_WEBHOOK_SECRET = os.getenv("SHEETS_WEBHOOK_SECRET", "").strip()
 SHEETS_TIMEOUT_S      = 8
+# Column holding the invoice number, the key rows are matched on. It sits past the
+# columns the sheet itself uses (A-AD). Change it here and INVOICE_COL in
+# google-sheet-sync.gs together, or the lookup reads a column nothing is written to.
+SHEET_INVOICE_COL     = "AE"
 
 def _sheet_date(value: str) -> str:
     """App dates come in two formats ('2026-11-03' from the form, '03 Nov 2026' from
@@ -83,6 +87,8 @@ def _sheet_cells(sale: dict) -> dict:
       O  RTO Done            (a status; the app's `rto` is the office code, e.g. KA07)
       R  Page Number         (the physical ledger page)
       W–AD insurance amounts, EMI, tenure, dispose, LAN, UTR (unused in the sheet)
+
+    AE holds the invoice number, written here so a row can be found again by it.
     """
     ms    = sale.get("milestones") or {}
     dates = sale.get("milestone_dates") or {}
@@ -90,6 +96,7 @@ def _sheet_cells(sale: dict) -> dict:
     finance_type = (sale.get("finance_type") or "").strip().lower()
     finance = "Cash" if finance_type in ("", "cash") else (sale.get("financier") or finance_type).strip()
     return {
+        SHEET_INVOICE_COL: sale.get("invoice_number", "") or "",
         "B":  _sheet_date(sale.get("sale_date", "")),
         "C":  sale.get("customer_name", "") or "",
         "D":  sale.get("care_of", "") or "",
@@ -154,6 +161,7 @@ async def _sheet_sync(sale: dict, action: str = "upsert") -> dict:
         "secret":  SHEETS_WEBHOOK_SECRET,
         "action":  action,
         "chassis": (sale.get("chassis_number") or "").strip(),
+        "invoice": (sale.get("invoice_number") or "").strip(),
     }
     if action != "delete":
         payload["cells"] = _sheet_cells(sale)
