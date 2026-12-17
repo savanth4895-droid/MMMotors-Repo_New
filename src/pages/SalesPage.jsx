@@ -959,6 +959,9 @@ const createMut = useMutation({
   // attempts a sync, so the field is absent and no sale is wrongly marked.
   const notInSheet  = s => !!s.sheet_sync_error;
   const unsyncedCount = allSales.filter(notInSheet).length;
+  // Either stamp means the sheet is configured, so every row gets the retry button: a
+  // row deleted or overwritten in the sheet by hand leaves no error behind to flag it.
+  const sheetOn = allSales.some(s => s.sheet_synced_at || s.sheet_sync_error);
   const sales = fittingFilter ? allSales.filter(isPending)
               : sheetFilter   ? allSales.filter(notInSheet)
               : allSales;
@@ -1055,13 +1058,17 @@ const createMut = useMutation({
                         }}
                       >⚠</button>
                     )}
-                    {notInSheet(s) && (
+                    {sheetOn && (
                       <button
                         type="button"
-                        className="sheet-warn"
+                        className={notInSheet(s) ? 'sheet-warn' : 'sheet-warn is-ok'}
                         disabled={sheetMut.isPending}
-                        title={`Not saved to the Google Sheet: ${s.sheet_sync_error}. Click to try again.`}
-                        aria-label={`${s.invoice_number} is not in the Google Sheet. Try again.`}
+                        title={notInSheet(s)
+                          ? `Not saved to the Google Sheet: ${s.sheet_sync_error}. Click to try again.`
+                          : 'Write this sale to the Google Sheet again.'}
+                        aria-label={notInSheet(s)
+                          ? `${s.invoice_number} is not in the Google Sheet. Try again.`
+                          : `Write ${s.invoice_number} to the Google Sheet again.`}
                         onClick={() => sheetMut.mutate(s.id)}
                       >⟳</button>
                     )}
