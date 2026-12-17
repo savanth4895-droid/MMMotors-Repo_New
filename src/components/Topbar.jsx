@@ -16,7 +16,7 @@ export default function Topbar({ active, onMenuToggle }) {
     vendors: 'Vendors', 'purchase-bills': 'Purchase Bills',
     debt: 'Debt Ledger', 'service-due': 'Service Due', bookings: 'Bike Bookings',
     expenses: 'Expenses', 'accident-estimate': 'Accident Estimate',
-    'badge-types': 'Badge Types', followups: 'Follow-ups',
+    'badge-types': 'Badge Types', followups: 'Follow-ups', loyalty: 'Loyalty Points',
   };
   const pageLabel = PAGE_LABELS[active] || 'Dashboard';
 
