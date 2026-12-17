@@ -9,16 +9,23 @@ CUST  = "6500000000000000000000a1"
 OTHER = "6500000000000000000000b2"
 
 
+BIKE = {CUST: "KA07AB1234", OTHER: "KA07CD5678"}   # the bike each one bought here
+
+
 @pytest.fixture(autouse=True)
-def _vehicle_buyers(mongo):
-    """Only vehicle buyers earn (owner's rule), so CUST and OTHER each bought a bike."""
+def _bikes_sold_here(mongo):
+    """Points are earned only on the bike bought here (owner's rule), so each test
+    customer bought one, and _bill() services that bike unless told otherwise."""
     db, run = mongo
-    run(db.sales.insert_many([{"customer_id": CUST, "customer_mobile": "9876543210"},
-                              {"customer_id": OTHER, "customer_mobile": "9123456780"}]))
+    run(db.sales.insert_many([
+        {"customer_id": CUST,  "customer_mobile": "9876543210", "vehicle_number": BIKE[CUST], "chassis_number": "MBLCH0001"},
+        {"customer_id": OTHER, "customer_mobile": "9123456780", "vehicle_number": BIKE[OTHER]},
+    ]))
 
 
-def _bill(customer_id, bill_date, net):
+def _bill(customer_id, bill_date, net, vehicle=None):
     return {"customer_id": customer_id, "bill_date": bill_date,
+            "vehicle_number": BIKE.get(customer_id, "") if vehicle is None else vehicle,
             "net_total": net, "grand_total": net + 500}
 
 
@@ -61,23 +68,30 @@ def test_earn_redeem_and_undo(mongo):
     run(go())
 
 
-def test_only_vehicle_buyers_earn(mongo):
+def test_only_the_bike_sold_here_earns(mongo):
     db, run = mongo
     WALKIN = "6500000000000000000000c3"    # service customer who never bought a bike here
     SECOND = "6500000000000000000000d4"    # CUST's mobile under a second customer record
 
     async def go():
+        job = await db.service_jobs.insert_one({"vehicle_number": "", "chassis_number": "mblch 0001"})
         await db.service_bills.insert_many([
-            {"customer_id": WALKIN, "customer_mobile": "9000000001", "bill_date": "17 Nov 2026", "net_total": 5000},
-            {"customer_id": SECOND, "customer_mobile": "+91 98765 43210", "bill_date": "17 Nov 2026", "net_total": 1000},
+            _bill(CUST,   "01 Nov 2026", 3000, vehicle="KA05ZZ9999"),          # CUST's old bike: no points
+            _bill(CUST,   "02 Nov 2026",  700, vehicle="ka-07 ab 1234"),       # the sold bike, typed loosely
+            {**_bill(CUST, "03 Nov 2026", 300, vehicle=""), "job_id": str(job.inserted_id)},   # by chassis on the job card
+            _bill(OTHER,  "04 Nov 2026", 2000, vehicle=BIKE[CUST]),            # someone else's bike: no points
+            {**_bill(SECOND, "05 Nov 2026", 500, vehicle=BIKE[CUST]), "customer_mobile": "+91 98765 43210"},
+            {**_bill(WALKIN, "06 Nov 2026", 5000, vehicle="KA01XY0001"), "customer_mobile": "9000000001"},
         ])
+        assert await loyalty._balance(CUST, 2026) == 10        # ₹700 + ₹300, not the old bike's ₹3,000
+        assert await loyalty._balance(OTHER, 2026) == 0
+        assert await loyalty._balance(SECOND, 2026) == 5       # same buyer by mobile, same bike
         assert await loyalty._balance(WALKIN, 2026) == 0
-        assert await loyalty._balance(SECOND, 2026) == 10       # matched to the sale by mobile
         page = await loyalty.list_loyalty(year=2026, current_user=OWNER)
         assert WALKIN not in {r["customer_id"] for r in page["rows"]}
 
-        # Selling them a bike makes their service billing count, with no backfill
-        await db.sales.insert_one({"customer_id": WALKIN, "customer_mobile": "9000000001"})
+        # Selling them that bike makes its service billing count, with no backfill
+        await db.sales.insert_one({"customer_id": WALKIN, "customer_mobile": "9000000001", "vehicle_number": "KA01XY0001"})
         assert await loyalty._balance(WALKIN, 2026) == 50
 
     run(go())
@@ -88,8 +102,8 @@ def test_bill_paid_fully_by_points_earns_nothing(mongo):
 
     async def go():
         await db.service_bills.insert_many([
-            {"customer_id": CUST, "bill_date": "17 Nov 2026", "net_total": 0, "grand_total": 1000},
-            {"customer_id": CUST, "bill_date": "18 Nov 2026", "grand_total": 300},   # old bill, no net_total
+            {"customer_id": CUST, "vehicle_number": BIKE[CUST], "bill_date": "17 Nov 2026", "net_total": 0, "grand_total": 1000},
+            {"customer_id": CUST, "vehicle_number": BIKE[CUST], "bill_date": "18 Nov 2026", "grand_total": 300},   # old bill, no net_total
         ])
         assert await loyalty._balance(CUST, 2026) == 3
 
