@@ -9,6 +9,14 @@ CUST  = "6500000000000000000000a1"
 OTHER = "6500000000000000000000b2"
 
 
+@pytest.fixture(autouse=True)
+def _vehicle_buyers(mongo):
+    """Only vehicle buyers earn (owner's rule), so CUST and OTHER each bought a bike."""
+    db, run = mongo
+    run(db.sales.insert_many([{"customer_id": CUST, "customer_mobile": "9876543210"},
+                              {"customer_id": OTHER, "customer_mobile": "9123456780"}]))
+
+
 def _bill(customer_id, bill_date, net):
     return {"customer_id": customer_id, "bill_date": bill_date,
             "net_total": net, "grand_total": net + 500}
@@ -39,8 +47,8 @@ def test_earn_redeem_and_undo(mongo):
         page = await loyalty.list_loyalty(year=2026, current_user=OWNER)
         row  = next(r for r in page["rows"] if r["customer_id"] == CUST)
         assert (row["spend"], row["bills"], row["earned"], row["balance"]) == (3550.0, 2, 35, 35)
-        assert row["value"] == 35 * loyalty.POINT_VALUE == 175
-        assert page["point_value"] == 5 and page["rupees_per_point"] == 100
+        assert row["value"] == 35 * loyalty.POINT_VALUE == 700
+        assert page["point_value"] == 20 and page["rupees_per_point"] == 100
 
         # The ₹80 customer is listed but has earned nothing; the blank-customer bill is gone
         assert next(r for r in page["rows"] if r["customer_id"] == OTHER)["earned"] == 0
@@ -49,6 +57,28 @@ def test_earn_redeem_and_undo(mongo):
         # Last year is its own pot: ₹5,000 → 50 points, untouched by anything above
         prev = await loyalty.list_loyalty(year=2025, current_user=OWNER)
         assert next(r for r in prev["rows"] if r["customer_id"] == CUST)["balance"] == 50
+
+    run(go())
+
+
+def test_only_vehicle_buyers_earn(mongo):
+    db, run = mongo
+    WALKIN = "6500000000000000000000c3"    # service customer who never bought a bike here
+    SECOND = "6500000000000000000000d4"    # CUST's mobile under a second customer record
+
+    async def go():
+        await db.service_bills.insert_many([
+            {"customer_id": WALKIN, "customer_mobile": "9000000001", "bill_date": "17 Nov 2026", "net_total": 5000},
+            {"customer_id": SECOND, "customer_mobile": "+91 98765 43210", "bill_date": "17 Nov 2026", "net_total": 1000},
+        ])
+        assert await loyalty._balance(WALKIN, 2026) == 0
+        assert await loyalty._balance(SECOND, 2026) == 10       # matched to the sale by mobile
+        page = await loyalty.list_loyalty(year=2026, current_user=OWNER)
+        assert WALKIN not in {r["customer_id"] for r in page["rows"]}
+
+        # Selling them a bike makes their service billing count, with no backfill
+        await db.sales.insert_one({"customer_id": WALKIN, "customer_mobile": "9000000001"})
+        assert await loyalty._balance(WALKIN, 2026) == 50
 
     run(go())
 
@@ -80,7 +110,7 @@ def test_a_deleted_bill_takes_its_points_with_it(mongo):
 
 
 # ── Points spent on a service bill ────────────────────────────────────────────
-# Owner's rules (Dec 2026): a bill spends last year's points only, ₹5 a point, taken
+# Owner's rules (Dec 2026): a bill spends last year's points only, ₹20 a point, taken
 # post-GST like the bill discount, no cap beyond the balance and the bill itself.
 
 import models
@@ -118,12 +148,12 @@ def test_bill_redeem_create_edit_delete_moves_balance_symmetrically(mongo):
     async def go():
         job_id = await _setup(db)
         bal = await loyalty.customer_balance(CUST, current_user=OWNER)
-        assert (bal["year"], bal["balance"], bal["value"]) == (LAST, 20, 100)
+        assert (bal["year"], bal["balance"], bal["value"]) == (LAST, 20, 400)
 
         bill = _data(await sb.create_service_bill(_body(job_id, points=8), current_user=OWNER))
         assert bill["grand_total"] == 900
-        assert (bill["points_redeemed"], bill["points_year"], bill["points_value"]) == (8, LAST, 40)
-        assert bill["net_total"] == 860                      # post-GST: tax lines untouched
+        assert (bill["points_redeemed"], bill["points_year"], bill["points_value"]) == (8, LAST, 160)
+        assert bill["net_total"] == 740                      # post-GST: tax lines untouched
         assert await loyalty._balance(CUST, LAST) == 12
 
         # Edit up, edit down, edit without the field keeps what is there
@@ -132,7 +162,7 @@ def test_bill_redeem_create_edit_delete_moves_balance_symmetrically(mongo):
         await sb.update_service_bill(bill["id"], _body(job_id, points=5), current_user=OWNER)
         assert await loyalty._balance(CUST, LAST) == 15
         upd = _data(await sb.update_service_bill(bill["id"], _body(job_id), current_user=OWNER))
-        assert (upd["points_redeemed"], upd["net_total"]) == (5, 875)
+        assert (upd["points_redeemed"], upd["net_total"]) == (5, 800)
 
         # Delete gives the points back, like stock
         await sb.delete_service_bill(bill["id"], current_user=OWNER)
@@ -151,7 +181,7 @@ def test_bill_redeem_over_balance_or_over_bill_writes_nothing(mongo):
         with pytest.raises(HTTPException) as e:            # 21 > 20 points
             await sb.create_service_bill(_body(job_id, points=21), current_user=OWNER)
         assert e.value.status_code == 409
-        with pytest.raises(HTTPException) as e:            # ₹1,000 of points on a ₹900 bill
+        with pytest.raises(HTTPException) as e:            # ₹4,000 of points on a ₹900 bill
             await sb.create_service_bill(_body(job_id, points=200), current_user=OWNER)
         assert e.value.status_code == 400
         assert await db.service_bills.count_documents({"job_id": job_id}) == 0
@@ -166,7 +196,7 @@ def test_bill_redeem_over_balance_or_over_bill_writes_nothing(mongo):
             await sb.update_service_bill(bill["id"], _body(job_id, points=15), current_user=OWNER)
         assert e.value.status_code == 409
         kept = await db.service_bills.find_one({"job_id": job_id})
-        assert (kept["points_redeemed"], kept["net_total"]) == (10, 850)
+        assert (kept["points_redeemed"], kept["net_total"]) == (10, 700)
         assert (await db.spare_parts.find_one({"part_number": "OIL-1"}))["stock"] == 4
         # 14 is exactly the 10 already on the bill plus the 4 left
         await sb.update_service_bill(bill["id"], _body(job_id, points=14), current_user=OWNER)
@@ -191,7 +221,7 @@ def test_off_bill_redeem_spends_last_years_pot_only_and_undoes(mongo):
 
         out = await loyalty.redeem_points(
             loyalty.RedeemCreate(customer_id=CUST, year=LAST, points=10, notes="Free labour"), current_user=OWNER)
-        assert out["balance"] == 40 and out["value"] == 50
+        assert out["balance"] == 40 and out["value"] == 200
         assert await loyalty._balance(CUST, LAST + 1) == 35          # this year untouched
 
         for year, points in ((LAST, 41), (LAST + 1, 1), (LAST - 1, 1)):   # over balance, this year, expired
