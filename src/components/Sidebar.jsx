@@ -20,6 +20,7 @@ const NAV = [
   { id: 'customers', label: 'Customers',    roles: ['owner','sales','service_advisor'], group: 'sales' },
   { id: 'followups', label: 'Follow-ups',   roles: ['owner','sales'], group: 'sales' },
   { id: 'debt',        label: 'Debt Ledger',  roles: ['owner','sales'], group: 'sales' },
+  { id: 'loyalty',     label: 'Loyalty Points', roles: ['owner','sales','service_advisor'], group: 'sales' },
   { id: 'expenses',    label: 'Expenses',     roles: ['owner'], group: 'office' },
   { id: 'accident-estimate', label: 'Accident Estimate', roles: ['owner','service_advisor'], group: 'workshop' },
   { id: 'reports',   label: 'Reports',      roles: ['owner'], group: 'office' },
