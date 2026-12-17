@@ -182,7 +182,7 @@ export function ServiceBillModal({ job, onClose }) {
   const [rows, setRows]         = useState([emptyRow()]);
   const [payMode, setPayMode]   = useState('Cash');
   const [discount, setDiscount] = useState(0);
-  const [points, setPoints]     = useState(0);
+  const [points, setPoints]     = useState(null);   // null = untouched: an edit keeps the bill's saved points
   const [inited, setInited]     = useState(false);
   const [barcodeVal, setBarcodeVal] = useState('');
   const [scanning, setScanning]     = useState(false);
@@ -275,7 +275,6 @@ export function ServiceBillModal({ job, onClose }) {
       })));
       setPayMode(existingBill.payment_mode || 'Cash');
       setDiscount(Number(existingBill.discount || 0));
-      setPoints(Number(existingBill.points_redeemed || 0));
     }
     setInited(true);
   }
@@ -331,11 +330,18 @@ export function ServiceBillModal({ job, onClose }) {
   const preDiscount    = Math.round(netTotal);
   const discountVal    = Math.max(0, Math.min(Number(discount)||0, preDiscount));
   const pointValue     = loyalty?.point_value || 0;
+  const savedPoints    = Number(existingBill?.points_redeemed || 0);
+  // The pot a bill spends is fixed by its own date (server rule); an older bill's pot can't be changed here.
+  const billPot        = existingBill ? (existingBill.points_year ?? Number(String(existingBill.bill_date || '').slice(-4)) - 1) : loyalty?.year;
+  const otherPot       = !!loyalty && billPot !== loyalty.year;
   // The balance already counts this bill's saved points as spent, so add them back.
-  const ownPoints      = existingBill && existingBill.points_year === loyalty?.year ? Number(existingBill.points_redeemed || 0) : 0;
-  const maxPoints      = loyalty ? Math.max(0, Math.min(loyalty.balance + ownPoints, pointValue ? Math.floor((preDiscount - discountVal) / pointValue) : 0)) : 0;
-  const pointsUsed     = Math.max(0, Math.min(Math.floor(Number(points) || 0), maxPoints));
-  const pointsVal      = pointsUsed * pointValue;
+  const ownPoints      = existingBill && !otherPot ? savedPoints : 0;
+  // Cap on the unrounded total, as the server checks it (a rounded-up total allowed one point too many)
+  const payable        = Math.round((netTotal - discountVal) * 100) / 100;
+  const maxPoints      = loyalty && !otherPot ? Math.max(0, Math.min(loyalty.balance + ownPoints, pointValue ? Math.floor((payable + 0.005) / pointValue) : 0)) : 0;
+  const keepPoints     = points === null && !!existingBill;   // untouched edit: leave the saved points alone
+  const pointsUsed     = keepPoints ? savedPoints : Math.max(0, Math.min(Math.floor(Number(points) || 0), maxPoints));
+  const pointsVal      = keepPoints ? Number(existingBill.points_value || 0) : pointsUsed * pointValue;
   const grandTotal     = preDiscount - discountVal - pointsVal;
   const freeItemsValue = freeRows.reduce((s,r) => s + r.unit_price*r.qty, 0);
 
@@ -344,7 +350,8 @@ export function ServiceBillModal({ job, onClose }) {
       const payload = {
         job_id: jobId, payment_mode: payMode,
         discount: discountVal,
-        points_redeemed: pointsUsed,
+        // Sent only when changed: omitted means "keep" on the server, so a slow or 403'd balance can't wipe them
+        ...(points !== null && { points_redeemed: pointsUsed }),
         items: validRows.map(r => ({
           description: r.description, hsn_code: r.hsn||'9987',
           qty: Number(r.qty), unit_price: Number(r.unit_price),
@@ -502,17 +509,17 @@ export function ServiceBillModal({ job, onClose }) {
                   />
                 </div>
               </div>
-              {loyalty && (loyalty.balance + ownPoints > 0 || pointsUsed > 0) && (
+              {loyalty && (
                 <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, padding:'6px 0', borderBottom:`1px solid ${C.border}`, fontSize:12 }}>
                   <label htmlFor="sb-points" style={{ color:C.muted }}>
                     Loyalty points
-                    <div style={{ fontSize:10 }}>{loyalty.balance + ownPoints} from {loyalty.year} · {RS}{pointValue}/pt</div>
+                    <div style={{ fontSize:10 }}>{otherPot ? `from ${billPot} · can't change on this bill` : `${loyalty.balance + ownPoints} from ${loyalty.year}`} · {RS}{pointValue}/pt</div>
                   </label>
                   <div style={{ display:'flex', alignItems:'center', gap:4 }}>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPoints(maxPoints)}>Max</button>
-                    <input id="sb-points"
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!maxPoints} onClick={() => setPoints(maxPoints)}>Max</button>
+                    <input id="sb-points" disabled={otherPot || (!maxPoints && !pointsUsed)}
                       type="number" min="0" max={maxPoints} step="1"
-                      value={points}
+                      value={points ?? pointsUsed}
                       onChange={e => setPoints(e.target.value)}
                       onFocus={e => e.target.select()}
                       style={{ ...inp, width:64, padding:'4px 8px', textAlign:'right', fontSize:12 }}
