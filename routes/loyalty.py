@@ -5,7 +5,8 @@ bills they paid in it, so an edited, discounted or deleted bill corrects itself 
 there is nothing to backfill or reconcile. Only redemptions are written down, because
 nothing else records them.
 
-Earning is service bills only — a vehicle sale does not earn. See CLAUDE.md.
+Earning is service bills only — a vehicle sale does not earn — and only for customers
+who bought a vehicle here (have a sale on the Sales page). See CLAUDE.md.
 """
 import re
 from typing import Optional
@@ -15,15 +16,16 @@ from pydantic import BaseModel, Field
 
 from database import verify_token, require_admin, oids, obj_id, utcnow, ist_now
 from routers import api_router
+from routes.followups import _mobile10
 
 # Set by server.py's lifespan (and by tests/conftest.py) once Mongo is connected.
 db = None
 fs = None
 
-# 5% back: ₹100 of service billing earns 1 point, and a point is worth ₹5 at year end.
+# 20% back: ₹100 of service billing earns 1 point, and a point is worth ₹20 (owner, Dec 2026).
 # Change both together — the UI reads them off the API rather than hardcoding them.
 RUPEES_PER_POINT = 100
-POINT_VALUE      = 5
+POINT_VALUE      = 20
 
 _OID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
 
@@ -40,6 +42,20 @@ def _points(spend: float) -> int:
     return int(max(0.0, spend) // RUPEES_PER_POINT)
 
 
+async def _vehicle_buyers(session=None) -> tuple:
+    """Owner's rule (Dec 2026): only customers who bought a vehicle here earn points.
+    Matched on customer id or 10-digit mobile, so a buyer whose service job sits under a
+    second customer record with the same number still counts. A deleted sale removes it."""
+    ids, mobiles = set(), set()
+    async for s in db.sales.find({}, {"customer_id": 1, "customer_mobile": 1}, session=session):
+        if s.get("customer_id"):
+            ids.add(str(s["customer_id"]))
+        m = _mobile10(s.get("customer_mobile"))
+        if len(m) == 10:
+            mobiles.add(m)
+    return ids, mobiles
+
+
 async def _earned(year: int, session=None) -> dict:
     """{customer_id: {"spend": float, "bills": int}} for one calendar year.
 
@@ -51,15 +67,18 @@ async def _earned(year: int, session=None) -> dict:
     year; store an ISO bill date and index it if the page ever feels slow.
     """
     out: dict = {}
+    buyer_ids, buyer_mobiles = await _vehicle_buyers(session)
     cur = db.service_bills.find(
         {"bill_date": {"$regex": rf"\s{year}$"}},
-        {"customer_id": 1, "net_total": 1, "grand_total": 1},
+        {"customer_id": 1, "customer_mobile": 1, "net_total": 1, "grand_total": 1},
         session=session,
     )
     async for b in cur:
         cid = (b.get("customer_id") or "").strip()
         if not cid:
             continue                       # no customer on the bill, nothing to credit
+        if cid not in buyer_ids and _mobile10(b.get("customer_mobile")) not in buyer_mobiles:
+            continue                       # service-only customer: never bought a vehicle here
         row = out.setdefault(cid, {"spend": 0.0, "bills": 0})
         # A bill paid fully by points or discount has net_total 0 and earns nothing; only a missing field falls back
         paid = b.get("net_total") if b.get("net_total") is not None else b.get("grand_total")
