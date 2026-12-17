@@ -164,7 +164,8 @@ async def daily_closing_report(date: Optional[str] = Query(None), current_user=D
 
     sales_r, service_r, parts_sales_r, parts_bills_r = await asyncio.gather(
         get_totals("sales",         "sale_date",   "$total_amount"),
-        get_totals("service_bills", "bill_date",   "$grand_total"),
+        # net_total = money actually taken (after discount and loyalty points); old bills lack it
+        get_totals("service_bills", "bill_date",   {"$ifNull": ["$net_total", "$grand_total"]}),
         get_totals("parts_sales",   "sale_date",   "$grand_total"),
         get_totals("parts_bills",   "created_at",  "$grand_total"),   # walk-in bills stamp created_at only
     )
