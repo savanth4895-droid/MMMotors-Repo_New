@@ -229,12 +229,14 @@ th[aria-sort]:hover { color: var(--color-ink); }
 .fitting-warn:disabled { opacity: 0.5; cursor: default; }
 @media (hover: hover) { .fitting-warn:hover:not(:disabled) { background: var(--color-paper-3); } }
 
-/* "Not written to the Google Sheet" retry marker on a sales row */
+/* Google Sheet retry on a sales row: red when the write failed, faded otherwise — the
+   row may still be missing from the sheet, and only a person can tell. */
 .sheet-warn {
   margin-left: 4px; padding: 0 4px; background: none; border: 0; cursor: pointer;
   color: var(--color-error); font-size: var(--text-sm); line-height: 1;
   border-radius: var(--radius-control);
 }
+.sheet-warn.is-ok { color: var(--color-muted); }
 .sheet-warn:disabled { opacity: 0.5; cursor: default; }
 @media (hover: hover) { .sheet-warn:hover:not(:disabled) { background: var(--color-paper-3); } }
 
