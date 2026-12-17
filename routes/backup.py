@@ -91,7 +91,9 @@ async def _build_backup_zip() -> tuple[bytes, str]:
                 val = row.get(h, '')
                 if isinstance(val, (dict, list)):
                     val = str(val)
-                ws.cell(row=ri, column=ci, value=val)
+                c = ws.cell(row=ri, column=ci, value=val)
+                if c.data_type == "f":   # stored text starting with "=" (e.g. from the public booking form) stays text, never a live formula
+                    c.data_type = "s"
         for col in ws.columns:
             max_len = max((len(str(c.value or '')) for c in col), default=10)
             ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 40)
@@ -100,7 +102,7 @@ async def _build_backup_zip() -> tuple[bytes, str]:
     # ── Fetch all collections ──────────────────────────────────────────────────
     (
         customers, vehicles, sales, service_jobs, parts, expenses, debts, staff,
-        service_bills, parts_bills, purchase_bills, vendors, bookings,
+        service_bills, parts_bills, purchase_bills, vendors, bookings, redemptions,
     ) = await asyncio.gather(
         db.customers.find({}).to_list(100000),
         db.vehicles.find({}).to_list(100000),
@@ -115,6 +117,7 @@ async def _build_backup_zip() -> tuple[bytes, str]:
         db.purchase_bills.find({}).to_list(100000),
         db.vendors.find({}).to_list(100000),
         db.vehicle_bookings.find({}).to_list(100000),
+        db.loyalty_redemptions.find({}).to_list(100000),
     )
 
     # Convert ObjectIds to strings
@@ -164,6 +167,8 @@ async def _build_backup_zip() -> tuple[bytes, str]:
         (f"purchase_bills_{today}.xlsx", make_workbook(clean(purchase_bills), ['bill_number','bill_date','vendor_name','vendor_gstin','items','subtotal','total_cgst','total_sgst','round_off','grand_total','notes','created_at'], 'Purchase Bills')),
         (f"vendors_{today}.xlsx",       make_workbook(clean(vendors),       ['name','gstin','phone','email','address','notes','created_at'], 'Vendors')),
         (f"vehicle_bookings_{today}.xlsx", make_workbook(clean(bookings),   ['booking_number','booking_date','customer_name','customer_mobile','brand','model','variant','color','advance_amount','payment_mode','expected_date','status','invoice_number','refund_amount','cancel_reason','notes','created_at'], 'Bike Bookings')),
+        # The only loyalty data that is stored — points earned are recomputed from bills
+        (f"loyalty_redemptions_{today}.xlsx", make_workbook(clean(redemptions), ['redeemed_on','customer_name','customer_mobile','year','points','value','notes','redeemed_by','redeemed_at'], 'Loyalty')),
         (f"staff_{today}.xlsx",        make_workbook(staff_c,     ['name','username','mobile','email','role','salary','join_date','status','allowed_pages','created_at'], 'Staff')),
     ]
 
