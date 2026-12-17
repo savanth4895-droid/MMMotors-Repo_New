@@ -154,7 +154,12 @@ as you.
    ```
 4. Check `SHEET_GID` matches the tab you want. It is the `gid=` number in the sheet's
    URL when that tab is open. Default: `30546625`.
-5. Save.
+5. Check column **AE** is empty in that tab. The app writes the invoice number there and
+   finds a sale's row by it. If AE is in use, pick a free column and set it in **both**
+   `INVOICE_COL` here and `SHEET_INVOICE_COL` in `common.py` — they must agree, or the
+   script looks in a column nothing is written to. Label AE "Invoice #" in row 1 if you
+   like; the app never touches the header.
+6. Save.
 
 ### 2. Deploy it
 
@@ -181,18 +186,26 @@ Save, and Render redeploys.
 ### 4. Check it
 
 Record a test sale. A new row should appear at the bottom of the sheet within a few
-seconds. Then edit that sale's colour in the app — the same row should change rather
-than a second row appearing. Delete the test sale and the row should disappear.
+seconds, with its invoice number in column AE. Then edit that sale's colour in the app
+— the same row should change rather than a second row appearing. Delete the test sale
+and the row should disappear.
 
 If a sale does not reach the sheet, the app says so and puts a red **⟳** next to the
 invoice number on the Sales list, with the error on hover. Click it to retry. A
 **"⟳ Not in sheet (n)"** chip appears in the toolbar while any sale is unsynced.
 
+Once the sync is working, every row carries a faded **⟳** as well. Use it to write a
+sale into the sheet again after its row was deleted, sorted away or overwritten in the
+sheet by hand — the app only writes a row when the sale is saved, and never looks again,
+so nothing in the app can notice that a row went missing.
+
 ### Things worth knowing
 
-- **Rows are matched on chassis number** (column K), the only unique value the sheet
-  has — it has no invoice-number column. A sale with a blank chassis is always appended
-  and never matched afterwards.
+- **Rows are matched on invoice number** (column AE), which the app writes. Chassis
+  number (column K) is the fallback for rows already in the sheet: the first time such a
+  sale syncs, it is found by chassis and its invoice number is filled into AE, so every
+  later write finds it by invoice. Two bikes sharing a chassis — a typo, or the same
+  number entered twice — no longer makes one sale overwrite the other's row.
 - **The app fills only the columns it owns.** Columns **A** (brand/salesperson),
   **O** (RTO Done) and **R** (Page Number) are left for you, as are the unused
   insurance, EMI, LAN and UTR columns.
