@@ -78,6 +78,22 @@ def _sheet_date(value: str) -> str:
             continue
     return raw
 
+# The sheet's Finance dropdown: how the financier's name starts (letters and digits only) → option.
+# Add a line here when an option is added in the sheet.
+SHEET_FINANCE_OPTIONS = {
+    "LT": "L&T", "JANA": "Jana", "TVS": "TVS Credit", "MUTHOOT": "Muthoot", "BAJAJ": "Bajaj",
+    "SHRIRAM": "Shriram", "HDB": "HDB", "IDFC": "IDFC", "TATA": "TATA CAPITAL",
+}
+
+def _sheet_finance(sale: dict) -> str:
+    """'L&T Finance Ltd' → 'L&T'; no financier → 'Cash'; one not in the dropdown keeps its full name."""
+    # The financier decides: the sales form never sends finance_type, so it is "cash" on every sale.
+    name = (sale.get("financier") or "").strip() or (sale.get("finance_type") or "").strip()
+    if name.lower() in ("", "cash"):
+        return "Cash"
+    key = "".join(c for c in name.upper() if c.isalnum())
+    return next((opt for start, opt in SHEET_FINANCE_OPTIONS.items() if key.startswith(start)), name)
+
 def _sheet_cells(sale: dict) -> dict:
     """Sale → {column letter: value} for the shop's sheet layout.
 
@@ -93,8 +109,6 @@ def _sheet_cells(sale: dict) -> dict:
     ms    = sale.get("milestones") or {}
     dates = sale.get("milestone_dates") or {}
     nominee = sale.get("nominee") or {}
-    finance_type = (sale.get("finance_type") or "").strip().lower()
-    finance = "Cash" if finance_type in ("", "cash") else (sale.get("financier") or finance_type).strip()
     return {
         SHEET_INVOICE_COL: sale.get("invoice_number", "") or "",
         "B":  _sheet_date(sale.get("sale_date", "")),
@@ -112,7 +126,7 @@ def _sheet_cells(sale: dict) -> dict:
         "N":  sale.get("hsrp_back", "") or "",
         "P":  "Issued" if ms.get("number_plate") else "Not Issued",
         "Q":  _sheet_date(dates.get("number_plate", "")),
-        "S":  finance,
+        "S":  _sheet_finance(sale),
         "T":  nominee.get("name", "") or "",
         "U":  nominee.get("relation", "") or "",
         "V":  str(nominee.get("age", "") or ""),
