@@ -252,7 +252,15 @@ export const expensesApi = {
 };
 
 export const backupApi = {
-  export:  () => api.get('/backup/export', { responseType: 'blob' }),
+  export:  () => api.get('/backup/export', { responseType: 'blob', timeout: 0 }),
+  full:    () => api.get('/backup/full',   { responseType: 'blob', timeout: 0 }),   // everything, photos included
+  restore: (files, allowMissingPhotos = false) => {
+    const fd = new FormData();
+    files.forEach(f => fd.append('files', f));
+    fd.append('confirm', 'RESTORE');
+    fd.append('allow_missing_photos', String(allowMissingPhotos));
+    return api.post('/backup/restore', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 0 });
+  },
 };
 
 export const auditApi = {
