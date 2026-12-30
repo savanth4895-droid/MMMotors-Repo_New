@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { dashboardApi, salesApi, vehiclesApi, expensesApi, backupApi, auditApi } from '../api/client';
-import { Skeleton, ApiError, Btn } from '../components/ui';
+import { dashboardApi, salesApi, vehiclesApi, expensesApi, backupApi, auditApi, errMsg } from '../api/client';
+import { Skeleton, ApiError, Btn, GhostBtn, Field } from '../components/ui';
+import { useConfirm } from '../components/ConfirmModal';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
 import { todayYmd } from '../utils/date';
@@ -245,27 +246,31 @@ export default function DashboardPage({ setActive }) {
   );
 }
 
-// ── Manual Data Backup Section ───────────────────────────────────────────────
+// ── Data backup + restore (owner) ────────────────────────────────────────────
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a   = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 function ManualBackupSection() {
-  const [busy, setBusy] = useState(false);
-  async function download() {
-    setBusy(true);
+  const [busy, setBusy] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  async function download(kind) {
+    setBusy(kind);
     try {
-      const res  = await backupApi.export();
-      const url  = URL.createObjectURL(res.data);
-      const a    = document.createElement('a');
-      const today = todayYmd();
-      a.href = url;
-      a.download = `MMMotors_Backup_${today}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      const res = await (kind === 'full' ? backupApi.full() : backupApi.export());
+      saveBlob(res.data, `MMMotors_${kind === 'full' ? 'Full' : 'Excel'}_${todayYmd()}.zip`);
       toast.success('Backup downloaded');
     } catch (e) {
-      toast.error(`Backup failed: ${e?.response?.data?.detail || e.message}`);
+      toast.error(`Backup failed: ${errMsg(e)}`);
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   }
   return (
@@ -273,15 +278,84 @@ function ManualBackupSection() {
       <div>
         <h3 id="dash-backup-h" className="dash-owner-head">Data backup</h3>
         <p className="dash-owner-desc">
-          Download full data as ZIP (Excel per collection). The nightly Google Drive backup (DEPLOY.md Step 9) makes one automatically.
+          The full backup holds every record and photo, and is the only one that can be restored.
+          It includes customer details and staff logins, so keep it private. The Excel copy is for reading only.
         </p>
       </div>
       <div className="dash-owner-act">
-        <Btn onClick={download} disabled={busy}>
-          {busy ? 'Building…' : 'Download Backup'}
+        <Btn onClick={() => download('full')} disabled={!!busy}>
+          {busy === 'full' ? 'Building…' : 'Download full backup'}
         </Btn>
+        <GhostBtn onClick={() => download('excel')} disabled={!!busy}>
+          {busy === 'excel' ? 'Building…' : 'Excel copy'}
+        </GhostBtn>
+        <GhostBtn onClick={() => setRestoring(true)} disabled={!!busy}>Restore…</GhostBtn>
       </div>
+      {restoring && <RestoreModal onClose={() => setRestoring(false)} />}
     </section>
+  );
+}
+
+function RestoreModal({ onClose }) {
+  const confirm = useConfirm();
+  const [files, setFiles] = useState([]);
+  const [typed, setTyped] = useState('');
+  const [step,  setStep]  = useState('');   // '' = idle, otherwise what is happening now
+
+  async function restore() {
+    try {
+      setStep('Saving a copy of today’s data first…');
+      saveBlob((await backupApi.full()).data, `MMMotors_Full_before_restore_${todayYmd()}.zip`);
+      setStep('Restoring and checking every record. Keep this page open…');
+      let res;
+      try {
+        res = await backupApi.restore(files);
+      } catch (e) {
+        const d = e?.response?.data?.detail;
+        if (d?.error !== 'missing_photos') throw e;
+        const go = await confirm(`${d.count} photo${d.count === 1 ? ' is' : 's are'} missing from the files you chose.`, {
+          sub: 'Cancel and choose every mmmotors_photos file as well, or continue without those photos. Nothing has been changed yet.',
+        });
+        if (!go) { setStep(''); return; }
+        res = await backupApi.restore(files, true);
+      }
+      toast.success(`Restored ${res.data.records.toLocaleString('en-IN')} records. Every one matched the backup.`, { duration: 8000 });
+      if (res.data.warning) toast(res.data.warning, { duration: 15000 });
+      setStep('Done. Reloading…');
+      setTimeout(() => window.location.reload(), 4000);
+    } catch (e) {
+      toast.error(errMsg(e, 'Restore failed'), { duration: 15000 });
+      setStep('');
+    }
+  }
+
+  const close = step ? undefined : onClose;
+  return (
+    <div className="dialog-backdrop" onClick={close}>
+      <div className="dialog dialog-wide" role="dialog" aria-modal="true" aria-labelledby="restore-title"
+        style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <h2 id="restore-title" className="dialog-title">Restore a full backup</h2>
+        <p className="dialog-sub" style={{ marginBottom: 'var(--space-md)' }}>
+          This replaces all data in the app with the backup. Anything entered after that backup was made is removed,
+          so a copy of today’s data is downloaded first. Ask staff to stop using the app until it finishes.
+        </p>
+        <Field label="Backup files *">
+          <input type="file" accept=".zip" multiple disabled={!!step}
+            onChange={e => setFiles(Array.from(e.target.files))} />
+        </Field>
+        <p className="dialog-sub">From Google Drive: choose one mmmotors_full file and all the mmmotors_photos files.</p>
+        <Field label="Type RESTORE to confirm *">
+          <input value={typed} disabled={!!step} autoComplete="off" onChange={e => setTyped(e.target.value)} />
+        </Field>
+        {step && <p role="status" className="dialog-sub">{step}</p>}
+        <div className="form-actions" style={{ justifyContent: 'flex-end' }}>
+          <GhostBtn onClick={onClose} disabled={!!step}>Cancel</GhostBtn>
+          <Btn onClick={restore} disabled={!!step || !files.length || typed.trim() !== 'RESTORE'}>
+            {step ? 'Restoring…' : 'Restore'}
+          </Btn>
+        </div>
+      </div>
+    </div>
   );
 }
 
