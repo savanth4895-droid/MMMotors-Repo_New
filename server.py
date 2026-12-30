@@ -324,6 +324,7 @@ _DB_MODULES = [common, routes.files, routes.auth, routes.customers, routes.vehic
 # Helpers server.py itself uses (middleware, lifespan) — imported after registration
 from routes.service import _invalidate_service_due_cache
 
+app.state.ensure_indexes = _ensure_indexes   # routes/backup.py rebuilds indexes after a restore
 app.include_router(api_router)
 app.include_router(import_router)
 
