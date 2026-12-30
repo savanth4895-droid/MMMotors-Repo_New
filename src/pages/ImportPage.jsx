@@ -273,12 +273,12 @@ export default function ImportPage() {
   const downloadBackup = async () => {
     setBacking(true);
     try {
-      const res = await backupApi.export();
+      const res = await backupApi.full();
       const url  = URL.createObjectURL(new Blob([res.data], { type:'application/zip' }));
       const a    = document.createElement('a');
       const date = todayYmd();
       a.href     = url;
-      a.download = `MMMotors_Backup_${date}.zip`;
+      a.download = `MMMotors_Full_${date}.zip`;
       a.click();
       URL.revokeObjectURL(url);
       toast.success('Backup downloaded. Keep it safe.');
