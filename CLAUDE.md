@@ -240,7 +240,7 @@ All routes on `api_router` are under `/api`. Import routes under `/api/import`.
 | Expenses         | CRUD `/expenses`, `/expenses/stats/summary` (delete admin)                 |
 | Accident Est.    | CRUD `/accident-estimates` (PUT recreates if deleted)                     |
 | Badge Types      | CRUD `/badge-types` (list: all roles, mutations: admin) — customer labels |
-| Backup           | `GET /backup/export` — ZIP of per-entity xlsx files, admin only, manual download · `GET /backup/auto` — same ZIP, `X-Backup-Key` header, for the nightly Drive script |
+| Backup           | `GET /backup/full` (admin) — everything incl. photos, restorable · `POST /backup/restore` (admin; `files`, `confirm=RESTORE`, `allow_missing_photos`) · `GET /backup/export` (admin) — Excel copy for reading only · nightly, `X-Backup-Key` header: `GET /backup/auto/full` (no photo bytes), `GET /backup/auto/photos?after=` (~20 MB parts, 204 = done), `GET /backup/auto` (Excel) |
 | Change history   | `GET /audit-log?entity=&entity_id=&search=` — admin, newest first |
 | Bike bookings    | CRUD `/vehicle-bookings` (list adds `in_stock_matches`; delete admin-only) |
 | Diagnostics      | `GET /auth/client-ip` — admin, the IP the lockout sees |
@@ -492,7 +492,11 @@ CI: `.github/workflows/checks.yml` runs `pytest` (Python 3.11), `npm run build` 
 ## Known Issues / Open Items
 
 ### Backup
-- `GET /backup/export` (admin) → ZIP of per-entity xlsx. `ManualBackupSection` on Dashboard — "Download Backup" button.
+- **Full backup + restore (29 Dec 2026, `routes/backup.py`).** The Excel ZIP kept chosen columns of 14 collections; it lost photos, change history, settings, counters, enquiries, estimates and logins. The full ZIP has one `<collection>.bson` (mongodump format) for **every** collection found by `list_collection_names()`, so new collections need no change here, plus `manifest.json` with a count and an order-independent SHA-256 per collection.
+- **Restore** loads into `_restore_*` collections, compares them with the manifest, reads every document back and compares again, then renames over the live ones and drops collections not in the backup. Any failure before the first rename changes nothing; a failure during the renames is finished by running the same restore again. Indexes are rebuilt through `app.state.ensure_indexes` (route modules must not import `server`).
+- **Nightly photos are incremental**: the Drive script stores the last `fs.chunks` id and fetches only newer ones, so photo ZIPs are never pruned. A restore fills any gap from the live photos and otherwise returns 409 `missing_photos`.
+- Pinned by `tests/test_backup_restore.py` (exact BSON bytes, damaged files change nothing). Not run against real Atlas; `renameCollection` is not on Atlas's M0 unsupported list.
+- `GET /backup/export` (admin) → Excel ZIP of per-entity xlsx, for reading. `ManualBackupSection` on Dashboard has all three buttons.
 - Contents: customers, vehicles, sales, service jobs, spare parts, expenses, debts, staff, and (since 16 Nov 2026) **service bills, parts bills, purchase bills, vendors and bike bookings** — those five were missing before. Bill line items land as text in an `items` column.
 - **Nightly (09 Nov 2026):** `google-drive-backup.gs` (Apps Script, time trigger 02:00 IST) calls `GET /api/backup/auto` with header `X-Backup-Key` = env `BACKUP_KEY` (≥32 chars, `compare_digest`; endpoint 404s when unset) and saves the ZIP to Drive folder "MM Motors Backups", keeping 30 days. Setup: DEPLOY.md Step 9.
 - Old B2 / APScheduler / boto3 / SMTP stripped 08 Jul 2026.
