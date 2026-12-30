@@ -221,8 +221,16 @@ so nothing in the app can notice that a row went missing.
 
 ## Step 9 — Nightly Google Drive backup
 
-Saves the same ZIP as Dashboard → **Download Backup** to Google Drive every night at
-02:00 IST and keeps the last 30 days. Nobody has to remember to click anything.
+Every night at 02:00 IST this saves to Google Drive:
+
+| File | What it is | Kept |
+|------|------------|------|
+| `mmmotors_full_….zip` | Every record in the app. **This is the one to restore.** | 30 days |
+| `mmmotors_photos_….zip` | Photos added since the last run | **Forever. Never delete these** |
+| `mmmotors_backup_….zip` | Excel copy for reading; can't be restored | 30 days |
+
+**Already set up an older version?** Deploy the backend first. Then paste the new script over
+the old one, put your `BACKUP_KEY` and `API_URL` back in, and run `setup` once.
 
 1. Generate a key: `python3 -c "import secrets; print(secrets.token_hex(32))"`
 2. In Render → Environment, add `BACKUP_KEY` = that key. Save (Render redeploys).
@@ -233,14 +241,40 @@ Saves the same ZIP as Dashboard → **Download Backup** to Google Drive every ni
    permissions it asks for. It adds the nightly trigger and makes a first backup now.
    On the permission screen tick **Select all** — if "Connect to an external service" is left
    unticked, every run fails with *You do not have permission to call UrlFetchApp.fetch*.
-5. Check Drive: a folder **MM Motors Backups** with one `mmmotors_backup_….zip`.
+5. Check Drive: a folder **MM Motors Backups** with a `full`, a `backup` and (if the app has
+   photos) one or more `photos` files. Running `setup` again copies every photo again.
 
 - **A failed night emails you.** Apps Script sends the script owner a failure email
   (Triggers → the trigger's "Failure notification settings", default daily).
 - **The key unlocks a full data export.** Keep it only in Render and in the script. If
   it leaks, change it in both places. With `BACKUP_KEY` unset, `/api/backup/auto` is off.
-- **Still download one now and then.** Drive is a second copy, not a replacement for
-  checking that a backup actually re-imports.
+- **The files are private.** They hold customer details, ID photos and staff password hashes.
+  Never share the Drive folder.
+- **Still download one now and then.** Dashboard → **Download full backup** is a single file
+  with everything, photos included. Keep a copy off Google as well.
+
+### Restoring
+
+1. Ask staff to stop using the app. Dashboard → **Restore…** (owner only).
+2. Choose the backup: either one `MMMotors_Full_….zip` you downloaded, or from Drive one
+   `mmmotors_full_….zip` **plus every** `mmmotors_photos_….zip`.
+3. Type `RESTORE`. The app downloads a copy of today's data, loads the backup beside the live
+   data, reads every record back and compares it. Only if everything matches is the live data
+   replaced. If anything is wrong it says so and changes nothing.
+4. Sign in with the usernames and passwords from the day of that backup.
+
+**New or empty database:** deploy with the new `MONGO_URL`, sign in as the first owner
+(Render log or `OWNER_INITIAL_PASSWORD`), then restore as above.
+
+**Space:** during a restore the old and new data exist side by side, so a free Atlas database
+(512 MB) more than half full can run out of room. Nothing is changed if so; restore into a new
+empty database instead.
+
+**Not in any backup:** the Render settings (`MONGO_URL`, `JWT_SECRET_KEY`, keys), the Google
+Sales sheet, and unsaved form drafts and parts order quantities, which live only in that
+browser. Keep a private copy of the Render settings.
+
+**Practise once** on a spare Atlas database before you need it.
 
 ---
 
